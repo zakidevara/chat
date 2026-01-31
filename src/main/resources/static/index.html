@@ -529,9 +529,10 @@
         <div class="chat-page" id="chatPage">
             <div class="chat-header">
                 <h2>💬 Chat Room</h2>
-                <div class="user-info">
+                <div class="user-info" style="cursor: pointer;" onclick="showEditProfileModal()">
                     <span class="status-indicator"></span>
                     <span id="currentUsername">Username</span>
+                    <span style="font-size: 0.8rem; opacity: 0.8;">⚙️</span>
                 </div>
             </div>
             <div class="chat-content">
@@ -625,17 +626,56 @@
         </div>
     </div>
 
+    <!-- User Profile Modal -->
+    <div class="modal-overlay" id="userProfileModal">
+        <div class="modal">
+            <h3>👤 User Profile</h3>
+            <div style="text-align: center; margin-bottom: 20px;">
+                <div id="profileAvatar" style="width: 80px; height: 80px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-size: 2rem; font-weight: 600; margin: 0 auto 10px;"></div>
+                <div id="profileDisplayName" style="font-size: 1.2rem; font-weight: 600; color: #333;"></div>
+                <div id="profileUsername" style="font-size: 0.9rem; color: #888;">@username</div>
+            </div>
+            <div id="profileBio" style="text-align: center; color: #666; margin-bottom: 15px; font-style: italic;"></div>
+            <div id="profileStatus" style="text-align: center; padding: 10px; background: #f5f5f5; border-radius: 8px; margin-bottom: 15px;"></div>
+            <div class="modal-buttons" style="justify-content: center;">
+                <button class="btn-cancel" onclick="closeModal('userProfileModal')">Close</button>
+                <button class="btn-primary" id="profileMessageBtn" onclick="startPrivateChat()">Send Message</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit Profile Modal -->
+    <div class="modal-overlay" id="editProfileModal">
+        <div class="modal">
+            <h3>✏️ Edit Profile</h3>
+            <label>Display Name</label>
+            <input type="text" id="editDisplayName" placeholder="Your display name...">
+            <label>Bio</label>
+            <input type="text" id="editBio" placeholder="Tell us about yourself...">
+            <label>Status</label>
+            <input type="text" id="editStatus" placeholder="What's on your mind?">
+            <label>Profile Picture URL</label>
+            <input type="text" id="editProfilePicture" placeholder="https://example.com/avatar.jpg">
+            <div class="modal-buttons">
+                <button class="btn-cancel" onclick="closeModal('editProfileModal')">Cancel</button>
+                <button class="btn-primary" onclick="saveProfile()">Save</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         let stompClient = null;
         let username = null;
+        let currentUser = null;  // Current user's profile
         let currentTab = 'public';
         let selectedUser = null;
         let selectedGroup = null;
-        let onlineUsers = new Set();
+        let onlineUsers = {};    // { username: User object }
         let publicMessages = [];
         let privateMessages = {};
-        let groups = {};           // { groupId: { id, name, members, messages: [] } }
-        let groupMessages = {};    // { groupId: [messages] }
+        let groups = {};
+        let groupMessages = {};
+        let viewingProfileUser = null;
 
         function connect() {
             username = document.getElementById('usernameInput').value.trim();
@@ -672,6 +712,9 @@
             
             // Load online users from server
             loadOnlineUsers();
+            
+            // Load current user profile
+            loadCurrentUserProfile();
 
             // Update UI
             document.getElementById('loginPage').style.display = 'none';
@@ -689,10 +732,24 @@
             fetch('/api/users/online')
                 .then(response => response.json())
                 .then(users => {
-                    users.forEach(user => onlineUsers.add(user));
+                    users.forEach(user => {
+                        onlineUsers[user.username] = user;
+                    });
                     updateUserList();
                 })
                 .catch(err => console.log('Error loading online users:', err));
+        }
+
+        function loadCurrentUserProfile() {
+            fetch(`/api/users/${username}`)
+                .then(response => response.json())
+                .then(user => {
+                    if (user) {
+                        currentUser = user;
+                        document.getElementById('currentUsername').textContent = user.displayName || user.username;
+                    }
+                })
+                .catch(err => console.log('Error loading profile:', err));
         }
 
         function loadUserGroups() {
@@ -714,10 +771,22 @@
             const message = JSON.parse(payload.body);
             
             if (message.type === 'JOIN') {
-                onlineUsers.add(message.sender);
-                updateUserList();
+                // Fetch user profile when they join
+                fetch(`/api/users/${message.sender}`)
+                    .then(response => response.json())
+                    .then(user => {
+                        onlineUsers[user.username] = user;
+                        updateUserList();
+                    })
+                    .catch(() => {
+                        // Fallback if fetch fails
+                        if (!onlineUsers[message.sender]) {
+                            onlineUsers[message.sender] = { username: message.sender };
+                        }
+                        updateUserList();
+                    });
             } else if (message.type === 'LEAVE') {
-                onlineUsers.delete(message.sender);
+                delete onlineUsers[message.sender];
                 updateUserList();
             }
 
@@ -737,8 +806,21 @@
             }
             privateMessages[otherUser].push(message);
 
-            onlineUsers.add(otherUser);
-            updateUserList();
+            // Ensure user exists in our list
+            if (!onlineUsers[otherUser]) {
+                fetch(`/api/users/${otherUser}`)
+                    .then(response => response.json())
+                    .then(user => {
+                        onlineUsers[user.username] = user;
+                        updateUserList();
+                    })
+                    .catch(() => {
+                        onlineUsers[otherUser] = { username: otherUser };
+                        updateUserList();
+                    });
+            } else {
+                updateUserList();
+            }
 
             if (currentTab === 'private' && selectedUser === otherUser) {
                 displayMessage(message);
@@ -853,13 +935,17 @@
         function displayMessage(message) {
             const container = document.getElementById('messagesContainer');
             const messageElement = document.createElement('div');
+            
+            // Get display name from online users if available
+            const senderUser = onlineUsers[message.sender];
+            const senderDisplayName = senderUser ? (senderUser.displayName || senderUser.username) : message.sender;
 
             if (message.type === 'JOIN') {
                 messageElement.className = 'system-message';
-                messageElement.textContent = `${message.sender} joined the chat`;
+                messageElement.textContent = `${senderDisplayName} joined the chat`;
             } else if (message.type === 'LEAVE') {
                 messageElement.className = 'system-message';
-                messageElement.textContent = `${message.sender} left the chat`;
+                messageElement.textContent = `${senderDisplayName} left the chat`;
             } else if (message.type === 'SYSTEM') {
                 messageElement.className = 'system-message';
                 messageElement.textContent = message.content;
@@ -869,7 +955,7 @@
                 
                 messageElement.innerHTML = `
                     <div class="message-content">
-                        ${!isSent ? `<div class="message-sender">${message.sender}</div>` : ''}
+                        ${!isSent ? `<div class="message-sender">${escapeHtml(senderDisplayName)}</div>` : ''}
                         <div class="message-text">${escapeHtml(message.content)}</div>
                         <div class="message-time">${message.timestamp || ''}</div>
                     </div>
@@ -968,7 +1054,7 @@
             const userList = document.getElementById('userList');
             userList.innerHTML = '';
 
-            const users = Array.from(onlineUsers).filter(u => u !== username);
+            const users = Object.values(onlineUsers).filter(u => u.username !== username);
             
             if (users.length === 0) {
                 userList.innerHTML = '<div class="empty-state">No other users online</div>';
@@ -977,13 +1063,21 @@
 
             users.forEach(user => {
                 const userElement = document.createElement('div');
-                userElement.className = `list-item${selectedUser === user ? ' selected' : ''}`;
-                userElement.onclick = function(e) { selectUser(user); };
+                userElement.className = `list-item${selectedUser === user.username ? ' selected' : ''}`;
+                userElement.onclick = function(e) { selectUser(user.username); };
+                
+                const displayName = user.displayName || user.username;
+                const initials = displayName.split(' ').map(n => n.charAt(0).toUpperCase()).slice(0, 2).join('');
+                const statusText = user.status || 'Online';
+                const avatarContent = user.profilePicture 
+                    ? `<img src="${user.profilePicture}" alt="${displayName}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`
+                    : initials;
+                
                 userElement.innerHTML = `
-                    <div class="item-avatar">${user.charAt(0).toUpperCase()}</div>
+                    <div class="item-avatar" onclick="event.stopPropagation(); showUserProfile('${user.username}')">${avatarContent}</div>
                     <div class="item-info">
-                        <div class="item-name">${user}</div>
-                        <div class="item-meta">Online</div>
+                        <div class="item-name">${displayName}</div>
+                        <div class="item-meta">${statusText}</div>
                     </div>
                 `;
                 userList.appendChild(userElement);
@@ -1023,15 +1117,16 @@
             const checkboxList = document.getElementById('memberCheckboxList');
             checkboxList.innerHTML = '';
             
-            const users = Array.from(onlineUsers).filter(u => u !== username);
+            const users = Object.values(onlineUsers).filter(u => u.username !== username);
             if (users.length === 0) {
                 checkboxList.innerHTML = '<div class="empty-state">No other users online</div>';
             } else {
                 users.forEach(user => {
+                    const displayName = user.displayName || user.username;
                     checkboxList.innerHTML += `
                         <label class="checkbox-item">
-                            <input type="checkbox" value="${user}">
-                            <span>${user}</span>
+                            <input type="checkbox" value="${user.username}">
+                            <span>${displayName}</span>
                         </label>
                     `;
                 });
@@ -1091,16 +1186,17 @@
             
             const group = groups[selectedGroup];
             const currentMembers = new Set(group.members || []);
-            const availableUsers = Array.from(onlineUsers).filter(u => u !== username && !currentMembers.has(u));
+            const availableUsers = Object.values(onlineUsers).filter(u => u.username !== username && !currentMembers.has(u.username));
             
             if (availableUsers.length === 0) {
                 checkboxList.innerHTML = '<div class="empty-state">No users available to add</div>';
             } else {
                 availableUsers.forEach(user => {
+                    const displayName = user.displayName || user.username;
                     checkboxList.innerHTML += `
                         <label class="checkbox-item">
-                            <input type="checkbox" value="${user}">
-                            <span>${user}</span>
+                            <input type="checkbox" value="${user.username}">
+                            <span>${displayName}</span>
                         </label>
                     `;
                 });
@@ -1150,6 +1246,81 @@
 
         function closeModal(modalId) {
             document.getElementById(modalId).style.display = 'none';
+        }
+
+        // Profile functions
+        function showEditProfileModal() {
+            if (currentUser) {
+                document.getElementById('editDisplayName').value = currentUser.displayName || '';
+                document.getElementById('editBio').value = currentUser.bio || '';
+                document.getElementById('editStatus').value = currentUser.status || '';
+                document.getElementById('editProfilePicture').value = currentUser.profilePicture || '';
+            }
+            document.getElementById('editProfileModal').style.display = 'flex';
+        }
+
+        function saveProfile() {
+            const profileData = {
+                username: username,
+                displayName: document.getElementById('editDisplayName').value.trim(),
+                bio: document.getElementById('editBio').value.trim(),
+                status: document.getElementById('editStatus').value.trim(),
+                profilePicture: document.getElementById('editProfilePicture').value.trim()
+            };
+
+            fetch(`/api/users/${username}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(profileData)
+            })
+            .then(response => response.json())
+            .then(user => {
+                currentUser = user;
+                onlineUsers[username] = user;
+                document.getElementById('currentUsername').textContent = user.displayName || user.username;
+                closeModal('editProfileModal');
+            })
+            .catch(err => console.log('Error saving profile:', err));
+        }
+
+        function showUserProfile(targetUsername) {
+            const user = onlineUsers[targetUsername];
+            if (!user) {
+                fetch(`/api/users/${targetUsername}`)
+                    .then(response => response.json())
+                    .then(user => displayUserProfile(user))
+                    .catch(err => console.log('Error loading profile:', err));
+            } else {
+                displayUserProfile(user);
+            }
+        }
+
+        function displayUserProfile(user) {
+            const displayName = user.displayName || user.username;
+            const initials = displayName.split(' ').map(n => n.charAt(0).toUpperCase()).slice(0, 2).join('');
+            
+            const avatarContent = user.profilePicture 
+                ? `<img src="${user.profilePicture}" alt="${displayName}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`
+                : initials;
+            
+            document.getElementById('profileAvatar').innerHTML = avatarContent;
+            document.getElementById('profileDisplayName').textContent = displayName;
+            document.getElementById('profileUsername').textContent = '@' + user.username;
+            document.getElementById('profileBio').textContent = user.bio || 'No bio yet';
+            document.getElementById('profileStatus').textContent = user.status || 'Online';
+            
+            // Store target username for private chat
+            document.getElementById('userProfileModal').dataset.targetUser = user.username;
+            document.getElementById('userProfileModal').style.display = 'flex';
+        }
+
+        function startPrivateChat() {
+            const targetUser = document.getElementById('userProfileModal').dataset.targetUser;
+            closeModal('userProfileModal');
+            
+            // Switch to private tab and select user
+            switchTab('private');
+            selectUser(targetUser);
         }
 
         function handleKeyPress(event) {

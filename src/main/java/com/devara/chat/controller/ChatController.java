@@ -1,24 +1,23 @@
 package com.devara.chat.controller;
 
+import com.devara.chat.dto.UserProfileRequest;
 import com.devara.chat.model.ChatGroup;
 import com.devara.chat.model.ChatMessage;
 import com.devara.chat.model.GroupMessage;
+import com.devara.chat.model.User;
 import com.devara.chat.service.GroupService;
-import com.devara.chat.service.OnlineUserService;
+import com.devara.chat.service.UserService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.messaging.handler.annotation.SendTo;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Controller;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.ResponseBody;
+import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Set;
 
 @Controller
 public class ChatController {
@@ -30,7 +29,7 @@ public class ChatController {
     private GroupService groupService;
 
     @Autowired
-    private OnlineUserService onlineUserService;
+    private UserService userService;
 
     /**
      * Handle public messages - broadcasts to all subscribers
@@ -54,11 +53,11 @@ public class ChatController {
         if (chatMessage.getType() == ChatMessage.MessageType.JOIN || 
             "JOIN".equals(String.valueOf(chatMessage.getType()))) {
             chatMessage.setType(ChatMessage.MessageType.JOIN);
-            onlineUserService.addUser(chatMessage.getSender());
+            userService.setOnline(chatMessage.getSender(), true);
         } else if (chatMessage.getType() == ChatMessage.MessageType.LEAVE ||
                    "LEAVE".equals(String.valueOf(chatMessage.getType()))) {
             chatMessage.setType(ChatMessage.MessageType.LEAVE);
-            onlineUserService.removeUser(chatMessage.getSender());
+            userService.setOnline(chatMessage.getSender(), false);
         }
         
         return chatMessage;
@@ -82,14 +81,60 @@ public class ChatController {
         messagingTemplate.convertAndSend("/topic/private." + sender, chatMessage);
     }
 
+    // ==================== USER REST ENDPOINTS ====================
+
     /**
      * REST endpoint to get online users
      */
     @GetMapping("/api/users/online")
     @ResponseBody
-    public Set<String> getOnlineUsers() {
-        return onlineUserService.getOnlineUsers();
+    public List<User> getOnlineUsers() {
+        return userService.getOnlineUsers();
     }
+
+    /**
+     * REST endpoint to get user profile
+     */
+    @GetMapping("/api/users/{username}")
+    @ResponseBody
+    public User getUserProfile(@PathVariable String username) {
+        return userService.getUser(username);
+    }
+
+    /**
+     * REST endpoint to update user profile
+     */
+    @PutMapping("/api/users/{username}")
+    @ResponseBody
+    public User updateUserProfile(@PathVariable String username, @RequestBody UserProfileRequest request) {
+        return userService.updateProfile(
+                username,
+                request.getDisplayName(),
+                request.getBio(),
+                request.getStatus(),
+                request.getProfilePicture()
+        );
+    }
+
+    /**
+     * REST endpoint to search users
+     */
+    @GetMapping("/api/users/search")
+    @ResponseBody
+    public List<User> searchUsers(@RequestParam String q) {
+        return userService.searchUsers(q);
+    }
+
+    /**
+     * REST endpoint to get all users
+     */
+    @GetMapping("/api/users")
+    @ResponseBody
+    public List<User> getAllUsers() {
+        return userService.getAllUsers();
+    }
+
+    // ==================== GROUP ENDPOINTS ====================
 
     /**
      * Handle group operations (create, add members, send message)
